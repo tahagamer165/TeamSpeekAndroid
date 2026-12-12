@@ -1,0 +1,84 @@
+name: Build Taha Voice APK and publish Release
+
+on:
+  push:
+    branches: [main, master, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tahavoice-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and build Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Ensure Android SDK packages are available
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${ANDROID_HOME:?The GitHub runner must provide ANDROID_HOME}"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ||
+                ! -x "$ANDROID_HOME/build-tools/34.0.0/aapt2" ||
+                ! -x "$ANDROID_HOME/platform-tools/adb" ]]; then
+            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "$sdkmanager" ]]; then
+              sdkmanager="$(command -v sdkmanager)"
+            fi
+            "$sdkmanager" "platform-tools" "platforms;android-35" "build-tools;34.0.0"
+          fi
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/34.0.0/aapt2"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build, test and lint
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :protocol:test :ts3j:test :app:lintDebug :app:assembleDebug :app:assembleRelease
+
+      - name: Prepare installable APK
+        run: |
+          mkdir -p release-files
+          cp app/build/outputs/apk/debug/app-debug.apk release-files/TahaVoice-${{ github.run_number }}-debug.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk release-files/TahaVoice-${{ github.run_number }}-release-unsigned.apk
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TahaVoice-APK-${{ github.run_number }}
+          path: release-files/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release automatically
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tahavoice-build-${{ github.run_number }}-${{ github.run_attempt }}
+          name: Taha Voice build ${{ github.run_number }}
+          body: |
+            Automated Taha Voice Android build.
+
+            - Install `TahaVoice-*-debug.apk` for direct device testing (debug-signed).
+            - `release-unsigned.apk` is an unsigned release build and is not directly installable.
+            - Android 8.0+ (API 26).
+            - Based on TS3X Client; see LICENSE and NOTICE for required attribution.
+          files: release-files/*.apk
+          make_latest: true
